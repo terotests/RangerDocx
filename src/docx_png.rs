@@ -39,7 +39,10 @@ impl DocxPng {
         let mut height: i64 = 0;
         let mut bit_depth: i64 = 0;
         let mut color_type: i64 = 0;
-        let mut idat: Vec<u8> = vec![0u8; 0];
+        // IDAT chunks are gathered as (start, length) and copied once at the
+        // end: appending chunk by chunk copied everything read so far again
+        let mut idat_at: Vec<i64> = Vec::new();
+        let mut idat_lens: Vec<i64> = Vec::new();
         let mut idat_len: i64 = 0;
         while pos + 8 <= n {
             let __len: i64 = DocxPng::u32(data, pos);
@@ -49,29 +52,24 @@ impl DocxPng {
             let t2: i64 = data[(pos + 2) as usize] as i64;
             let t3: i64 = data[(pos + 3) as usize] as i64;
             pos += 4;
+            if __len < 0 || pos + __len > n {
+                // a chunk that runs past the end of the file
+                return empty;
+            }
             if ((t0 == 73 && t1 == 72) && t2 == 68) && t3 == 82 {
                 // IHDR
+                if __len < 13 {
+                    return empty;
+                }
                 width = DocxPng::u32(data, pos);
                 height = DocxPng::u32(data, pos + 4);
                 bit_depth = data[(pos + 8) as usize] as i64;
                 color_type = data[(pos + 9) as usize] as i64;
             }
             if ((t0 == 73 && t1 == 68) && t2 == 65) && t3 == 84 {
-                // IDAT append
-                let next_len: i64 = idat_len + __len;
-                let mut next: Vec<u8> = vec![0u8; (next_len) as usize];
-                let mut ci: i64 = 0;
-                while ci < idat_len {
-                    next[ci as usize] = (idat[ci as usize] as i64) as u8;
-                    ci += 1;
-                }
-                let mut di: i64 = 0;
-                while di < __len {
-                    next[(idat_len + di) as usize] = (data[(pos + di) as usize] as i64) as u8;
-                    di += 1;
-                }
-                idat = next.clone();
-                idat_len = next_len;
+                idat_at.push(pos);
+                idat_lens.push(__len);
+                idat_len += __len;
             }
             if ((t0 == 73 && t1 == 69) && t2 == 78) && t3 == 68 {
                 pos = n;
@@ -80,6 +78,11 @@ impl DocxPng {
             }
         }
         if width < 1 || height < 1 {
+            return empty;
+        }
+        // a side past 32768 or more than 64 M pixels is not drawn: the sizes
+        // below would overflow or ask for gigabytes
+        if width > 32768 || height > 32768 || width * height > 67108864 {
             return empty;
         }
         if bit_depth != 8 {
@@ -97,6 +100,19 @@ impl DocxPng {
         // PNG IDAT is zlib-wrapped; strip CMF+FLG then raw deflate.
         if idat_len < 6 {
             return empty;
+        }
+        let mut idat: Vec<u8> = vec![0u8; (idat_len) as usize];
+        let mut filled: i64 = 0;
+        let mut k: usize = 0;
+        while k < idat_at.len() {
+            let at: i64 = idat_at[k];
+            let mut di: i64 = 0;
+            while di < idat_lens[k] {
+                idat[(filled + di) as usize] = data[(at + di) as usize];
+                di += 1;
+            }
+            filled += idat_lens[k];
+            k += 1;
         }
         let deflate_len: i64 = idat_len - 6;
         let mut deflate_buf: Vec<u8> = vec![0u8; (deflate_len) as usize];
